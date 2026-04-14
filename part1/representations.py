@@ -160,8 +160,25 @@ def get_features(
         num_classes: The number of classes in the dataset (used to construct the FeaturesDataset).
     """
 
-    pass
+    dataset = FruitDataset(split_name, transform=feature_extractor.transform)
+    loader = DataLoader(dataset, batch_size=batch_size, num_workers=num_workers, shuffle=False)    
+    feature_extractor = feature_extractor.to(device)
+    feature_extractor.eval()
 
+    all_features = []
+    all_labels = []
+
+    with torch.no_grad():
+        for images, labels in tqdm(loader, desc=f"Extracting features ({split_name})"):
+            images = images.to(device)
+            features = feature_extractor(images)
+            all_features.append(features.cpu().numpy())
+            all_labels.append(labels.numpy())
+
+    features = np.concatenate(all_features, axis=0)
+    labels = np.concatenate(all_labels, axis=0)
+
+    return features, labels, dataset.num_classes
 
 
 class FeaturesDataset(torch.utils.data.Dataset):
@@ -209,8 +226,35 @@ def train_linear_probe(
         epoch_losses: A list of length num_epochs containing the average loss over each epoch.
     """
 
+    num_features = features_dataset.features.shape[1]
+    num_classes = features_dataset.num_classes
 
-    pass
+    linear_probe = torch.nn.Linear(num_features, num_classes).to(device)
+    optimizer = torch.optim.Adam(linear_probe.parameters(), lr=learning_rate, weight_decay=weight_decay)
+
+    loader = DataLoader(features_dataset, batch_size=batch_size, shuffle=True, num_workers=num_workers)
+
+    epoch_losses = []
+
+    for epoch in tqdm(range(num_epochs), desc="Training linear probe"):
+        linear_probe.train()
+        total_loss = 0.0
+
+        for features, labels in loader:
+            features = features.to(device, dtype=torch.float32)
+            labels = labels.to(device, dtype=torch.long)
+
+            optimizer.zero_grad()
+            logits = linear_probe(features)
+            loss = F.cross_entropy(logits, labels)
+            loss.backward()
+            optimizer.step()
+
+            total_loss += loss.item() * len(labels)
+
+        epoch_losses.append(total_loss / len(features_dataset))
+
+    return linear_probe, epoch_losses
 
 
 
@@ -263,7 +307,13 @@ def find_nearest_neighbors(
         indices: A numpy array of shape (k,) containing the indices of the k nearest neighbors of the query features in the features array.
         similarities: A numpy array of shape (k,) containing the similarities between the query features and the nearest neighbors.
     """
-   pass
+    query_norm = query_features / (np.linalg.norm(query_features) + 1e-8)
+    features_norm = features / (np.linalg.norm(features, axis=1, keepdims=True) + 1e-8)
+
+    similarities = features_norm @ query_norm
+    indices = np.argsort(similarities)[::-1][:k]
+
+    return indices, similarities[indices]
 
 def visualize_nearest_neighbors(photo_features, sketch_features, method_name, query_index, k=5):
     _, axes = plt.subplots(1, k + 1, figsize=(3 * (k + 1), 3))
